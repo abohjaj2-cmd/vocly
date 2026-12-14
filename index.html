@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Vocly – talk to someone new</title>
+<meta name="description" content="Voice-only chat with a random stranger. No accounts, nothing recorded or saved.">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23ffe14d'/%3E%3Cg fill='%230b1257'%3E%3Crect x='12' y='26' width='7' height='12' rx='3.5'/%3E%3Crect x='23' y='17' width='7' height='30' rx='3.5'/%3E%3Crect x='34' y='11' width='7' height='42' rx='3.5'/%3E%3Crect x='45' y='21' width='7' height='22' rx='3.5'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --cobalt: #2440f0;
+    --ink: #0b1257;
+    --lemon: #ffe14d;
+    --mist: #e8ecff;
+    --coral: #ff6b5e;
+    --line: rgba(255,255,255,.22);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: 'Bricolage Grotesque', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    background: var(--cobalt);
+    color: #fff;
+    -webkit-font-smoothing: antialiased;
+    display: flex; flex-direction: column;
+    min-height: 100dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  [hidden] { display: none !important; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 18px 22px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: #fff; }
+  .brand svg { width: 38px; height: 38px; }
+  .brand span { font-weight: 800; font-size: 1.45rem; letter-spacing: -.02em; }
+  .online { font-size: .9rem; color: var(--mist); display: flex; align-items: center; gap: 8px; }
+  .online i { width: 8px; height: 8px; border-radius: 50%; background: var(--lemon); display: inline-block; }
+
+  main { flex: 1; display: grid; place-items: center; padding: 8px 20px 28px; }
+  .screen { width: 100%; max-width: 460px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 22px; }
+
+  h1 { font-size: clamp(2.4rem, 9vw, 3.4rem); line-height: 1; letter-spacing: -.035em; font-weight: 800; }
+  h2 { font-size: 1.7rem; letter-spacing: -.02em; font-weight: 800; }
+  .lead { color: var(--mist); font-size: 1.08rem; line-height: 1.45; max-width: 34ch; }
+
+  /* The orb: the one memorable element. Its rings follow the other person's voice. */
+  .orb { --level: 0; position: relative; width: 190px; height: 190px; display: grid; place-items: center; }
+  .orb::before, .orb::after {
+    content: ''; position: absolute; inset: 0; border-radius: 50%;
+    border: 2px solid var(--lemon);
+    transform: scale(calc(1.05 + var(--level) * .55));
+    opacity: calc(.25 + var(--level) * .75);
+    transition: transform .08s linear, opacity .08s linear;
+  }
+  .orb::after { transform: scale(calc(1.3 + var(--level) * .9)); opacity: calc(.12 + var(--level) * .4); }
+  .orb .core {
+    position: relative; z-index: 1; width: 150px; height: 150px; border-radius: 50%;
+    background: var(--lemon); color: var(--ink); display: grid; place-items: center;
+  }
+  .orb.idle::before { animation: breathe 3.2s ease-in-out infinite; }
+  .orb.idle::after { animation: breathe 3.2s ease-in-out .5s infinite; }
+  @keyframes breathe { 0%,100% { transform: scale(1.05); opacity: .35; } 50% { transform: scale(1.35); opacity: .08; } }
+  .wave { display: flex; gap: 7px; align-items: center; height: 70px; }
+  .wave b { width: 11px; border-radius: 6px; background: var(--ink); display: block; }
+  .wave b:nth-child(1) { height: 26px; } .wave b:nth-child(2) { height: 52px; }
+  .wave b:nth-child(3) { height: 70px; } .wave b:nth-child(4) { height: 40px; } .wave b:nth-child(5) { height: 18px; }
+  .orb.idle .wave b { animation: bounce 1.2s ease-in-out infinite; transform-origin: center; }
+  .orb.idle .wave b:nth-child(2) { animation-delay: .15s; } .orb.idle .wave b:nth-child(3) { animation-delay: .3s; }
+  .orb.idle .wave b:nth-child(4) { animation-delay: .45s; } .orb.idle .wave b:nth-child(5) { animation-delay: .6s; }
+  @keyframes bounce { 0%,100% { transform: scaleY(1); } 50% { transform: scaleY(.45); } }
+  .flag { width: 84px; height: 56px; object-fit: cover; border-radius: 8px; box-shadow: 0 0 0 3px var(--ink); }
+  .globe { font-size: 3.2rem; line-height: 1; }
+
+  .rules { list-style: none; padding: 0; text-align: left; color: var(--mist); font-size: .98rem; line-height: 1.4; display: grid; gap: 8px; width: 100%; background: var(--ink); border-radius: 22px; padding: 18px 20px; }
+  .rules li { padding-left: 22px; position: relative; }
+  .rules li::before { content: ''; position: absolute; left: 0; top: .5em; width: 9px; height: 9px; border-radius: 50%; background: var(--lemon); }
+
+  .age { display: flex; gap: 12px; align-items: flex-start; text-align: left; font-size: .98rem; color: #fff; cursor: pointer; line-height: 1.35; }
+  .age input { appearance: none; width: 24px; height: 24px; flex: none; border: 2px solid #fff; border-radius: 7px; display: grid; place-items: center; cursor: pointer; margin-top: 1px; }
+  .age input:checked { background: var(--lemon); border-color: var(--lemon); }
+  .age input:checked::after { content: ''; width: 6px; height: 12px; border: solid var(--ink); border-width: 0 3px 3px 0; transform: rotate(45deg) translate(-1px,-1px); }
+
+  button { font: inherit; cursor: pointer; border: 0; color: inherit; }
+  button:focus-visible, .age input:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  .btn { padding: 16px 30px; border-radius: 999px; font-weight: 800; font-size: 1.1rem; letter-spacing: -.01em; }
+  .btn.primary { background: var(--lemon); color: var(--ink); width: 100%; }
+  .btn.primary:disabled { opacity: .4; cursor: not-allowed; }
+  .btn.ghost { background: rgba(255,255,255,.14); color: #fff; }
+  .btn.ghost:hover { background: rgba(255,255,255,.24); }
+
+  .peer { font-size: 1.5rem; font-weight: 800; letter-spacing: -.02em; }
+  .status { color: var(--mist); font-size: 1rem; min-height: 1.4em; font-variant-numeric: tabular-nums; }
+  .controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; width: 100%; }
+  .controls button { padding: 14px 8px; border-radius: 20px; font-weight: 600; font-size: .98rem; background: var(--ink); display: grid; gap: 6px; place-items: center; }
+  .controls button svg { width: 26px; height: 26px; }
+  .controls button:hover { background: #121b78; }
+  .controls .next { background: var(--lemon); color: var(--ink); font-weight: 800; }
+  .controls .next:hover { background: #fff0a0; }
+  .controls .report.armed { background: var(--coral); color: #fff; }
+  .controls .muted { background: #fff; color: var(--ink); }
+  .end { background: none; color: var(--mist); text-decoration: underline; text-underline-offset: 4px; font-size: .98rem; padding: 8px; }
+
+  .big-count { font-size: 4.2rem; font-weight: 800; letter-spacing: -.04em; font-variant-numeric: tabular-nums; line-height: 1; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translate(-50%, 20px);
+    background: var(--ink); color: #fff; padding: 12px 20px; border-radius: 999px; font-size: .98rem;
+    opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; max-width: 90vw; text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  footer { text-align: center; color: var(--mist); font-size: .85rem; padding: 0 20px 18px; opacity: .8; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .orb.idle::before, .orb.idle::after, .orb.idle .wave b { animation: none; }
+    .orb::before, .orb::after, .toast { transition: none; }
+  }
+  /* White theme */
+  :root { color-scheme: light; }
+  body { background: #fff; color: var(--ink); }
+  .brand { color: var(--ink); }
+  .online, .lead, .status, .end, footer { color: #4a5390; }
+  .orb::before, .orb::after { border-color: var(--cobalt); }
+  .orb .core { background: var(--cobalt); color: #fff; }
+  .wave b { background: var(--lemon); }
+  .flag { box-shadow: 0 0 0 3px #fff; }
+  .rules { background: #f1f3ff; color: var(--ink); }
+  .rules li::before { background: var(--cobalt); }
+  .age { color: var(--ink); }
+  .age input { border-color: var(--ink); }
+  .age input:checked { background: var(--cobalt); border-color: var(--cobalt); }
+  .age input:checked::after { border-color: #fff; }
+  button:focus-visible, .age input:focus-visible { outline-color: var(--cobalt); }
+  .btn.primary { background: var(--cobalt); color: #fff; }
+  .btn.ghost { background: #eef0ff; color: var(--ink); }
+  .btn.ghost:hover { background: #dfe3ff; }
+  .controls button { background: #eef0ff; color: var(--ink); }
+  .controls button:hover { background: #dfe3ff; }
+  .controls .next { background: var(--cobalt); color: #fff; }
+  .controls .next:hover { background: #1b32c4; }
+  .controls .muted { background: var(--ink); color: #fff; }
+  .controls .muted:hover { background: #121b78; }
+  .controls .report.armed, .controls .report.armed:hover { background: var(--coral); color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/" aria-label="Vocly home">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="18" fill="#ffe14d"/><g fill="#0b1257"><rect x="12" y="26" width="7" height="12" rx="3.5"/><rect x="23" y="17" width="7" height="30" rx="3.5"/><rect x="34" y="11" width="7" height="42" rx="3.5"/><rect x="45" y="21" width="7" height="22" rx="3.5"/></g></svg>
+    <span>Vocly</span>
+  </a>
+  <div class="online" id="onlineBox" hidden><i></i><span id="online">0</span> online</div>
+</header>
+
+<main>
+  <!-- Home -->
+  <section class="screen" id="home">
+    <div class="orb idle"><div class="core"><div class="wave"><b></b><b></b><b></b><b></b><b></b></div></div></div>
+    <h1>Talk to someone new.</h1>
+    <p class="lead">Voice only. No accounts. Nothing is recorded or saved.</p>
+    <ul class="rules">
+      <li>No abuse, harassment or hate</li>
+      <li>Never share your number, accounts or address</li>
+      <li>Tap Report if someone crosses the line</li>
+    </ul>
+    <label class="age"><input type="checkbox" id="age"><span>I'm 18 or older and I agree to these rules.</span></label>
+    <button class="btn primary" id="startBtn" disabled>Start talking</button>
+  </section>
+
+  <!-- Searching -->
+  <section class="screen" id="searching" hidden>
+    <div class="orb idle"><div class="core"><div class="wave"><b></b><b></b><b></b><b></b><b></b></div></div></div>
+    <h2>Finding someone…</h2>
+    <p class="lead">Keep this tab open. You'll be connected as soon as someone joins.</p>
+    <button class="btn ghost" id="cancelBtn">Cancel</button>
+  </section>
+
+  <!-- Call -->
+  <section class="screen" id="call" hidden>
+    <div class="orb" id="callOrb"><div class="core" id="peerCore"></div></div>
+    <div>
+      <div class="peer" id="peerName">Someone</div>
+      <div class="status" id="status">Connecting…</div>
+    </div>
+    <div class="controls">
+      <button id="muteBtn" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path id="muteSlash" d="M4 4l16 16" hidden/></svg>
+        <span id="muteLabel">Mute</span>
+      </button>
+      <button class="next" id="nextBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l9 7-9 7zM19 5v14"/></svg>
+        Next
+      </button>
+      <button class="report" id="reportBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4m0 0h11l-2 4 2 4H5"/></svg>
+        <span id="reportLabel">Report</span>
+      </button>
+    </div>
+    <button class="end" id="endBtn">End call</button>
+  </section>
+
+  <!-- Paused -->
+  <section class="screen" id="paused" hidden>
+    <h2>You're on a short break</h2>
+    <p class="lead">Too many people reported your last conversation. You can start again in:</p>
+    <div class="big-count" id="banCount">5:00</div>
+    <button class="btn ghost" id="banHome" hidden>Back to start</button>
+  </section>
+
+  <!-- Error -->
+  <section class="screen" id="error" hidden>
+    <h2 id="errTitle">Something went wrong</h2>
+    <p class="lead" id="errText"></p>
+    <button class="btn primary" id="errBtn">Try again</button>
+  </section>
+</main>
+
+<footer>Vocly connects strangers. Calls are peer to peer and never stored.</footer>
+<audio id="remoteAudio" autoplay playsinline></audio>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(() => {
+  // If this page is hosted on Neocities (or anywhere other than your Render server),
+  // put your Render address here, e.g. 'https://vocly.onrender.com'. Leave empty if Render serves this page.
+  const BACKEND = '';
+  const $ = (s) => document.querySelector(s);
+  const screens = ['home', 'searching', 'call', 'paused', 'error'];
+  const show = (id) => screens.forEach((s) => ($('#' + s).hidden = s !== id));
+
+  let ws, pc, localStream, role, muted = false, wantFind = false, closing = false;
+  let timerId, banId, reportTimer, rafId, audioCtx;
+  let pendingIce = [];
+  let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+  const remoteAudio = $('#remoteAudio');
+  const regionNames = (() => { try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; } })();
+
+  function toast(text) {
+    const t = $('#toast');
+    t.textContent = text; t.classList.add('show');
+    clearTimeout(toast.id); toast.id = setTimeout(() => t.classList.remove('show'), 3200);
+  }
+  const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+
+  function showError(title, text) {
+    cleanupCall(); $('#errTitle').textContent = title; $('#errText').textContent = text; show('error');
+  }
+
+  /* ---------- Start ---------- */
+  $('#age').addEventListener('change', (e) => ($('#startBtn').disabled = !e.target.checked));
+  $('#startBtn').addEventListener('click', start);
+  $('#errBtn').addEventListener('click', () => { show('home'); });
+  $('#cancelBtn').addEventListener('click', stopAll);
+  $('#endBtn').addEventListener('click', stopAll);
+  $('#banHome').addEventListener('click', () => show('home'));
+
+  async function start() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return showError('Voice isn\'t supported here', 'Open Vocly in an up-to-date browser such as Chrome, Safari, Edge or Firefox.');
+    }
+    if (!localStream) {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (e) {
+        return showError('Microphone is blocked', 'Allow microphone access for this site in your browser settings, then try again.');
+      }
+    }
+    try { const r = await fetch(BACKEND + '/ice'); iceServers = (await r.json()).iceServers; } catch {}
+    muted = false; applyMute();
+    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+    show('searching');
+    wantFind = true;
+    connect();
+  }
+
+  function connect() {
+    if (ws && ws.readyState <= 1) { if (ws.readyState === 1 && wantFind) { wantFind = false; send({ type: 'find' }); } return; }
+    closing = false;
+    ws = new WebSocket((BACKEND ? BACKEND.replace(/^http/, 'ws').replace(/\/$/, '') : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host) + '/ws');
+    ws.onmessage = (e) => handle(JSON.parse(e.data));
+    ws.onclose = () => { if (!closing) showError('Connection lost', 'Check your internet connection and try again.'); };
+  }
+
+  /* ---------- Messages ---------- */
+  function handle(m) {
+    switch (m.type) {
+      case 'hello':
+        $('#online').textContent = m.online; $('#onlineBox').hidden = false;
+        if (wantFind) { wantFind = false; send({ type: 'find' }); }
+        break;
+      case 'online': $('#online').textContent = m.n; break;
+      case 'searching': cleanupCall(); show('searching'); break;
+      case 'matched': beginCall(m); break;
+      case 'signal': onSignal(m.data); break;
+      case 'partner-left': cleanupCall(); toast('They left. Finding someone new…'); show('searching'); send({ type: 'find' }); break;
+      case 'reported': cleanupCall(); toast('Thanks for reporting. Finding someone new…'); show('searching'); send({ type: 'find' }); break;
+      case 'suspended': cleanupCall(); showPause(m.seconds); break;
+    }
+  }
+
+  /* ---------- Call ---------- */
+  function beginCall(m) {
+    cleanupCall();
+    role = m.role;
+    const code = m.peer && m.peer.country;
+    const core = $('#peerCore');
+    if (code) {
+      const name = (regionNames && regionNames.of(code)) || code;
+      core.innerHTML = '';
+      const img = new Image();
+      img.className = 'flag'; img.alt = 'Flag of ' + name;
+      img.src = 'https://flagcdn.com/w160/' + code.toLowerCase() + '.png';
+      img.onerror = () => { core.innerHTML = '<span class="globe">🌍</span>'; };
+      core.appendChild(img);
+      $('#peerName').textContent = name;
+    } else {
+      core.innerHTML = '<span class="globe">🌍</span>';
+      $('#peerName').textContent = 'Somewhere on Earth';
+    }
+    $('#status').textContent = 'Connecting…';
+    $('#callOrb').style.setProperty('--level', 0);
+    show('call');
+    createPeer();
+  }
+
+  async function createPeer() {
+    pc = new RTCPeerConnection({ iceServers });
+    pendingIce = [];
+    localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+    pc.onicecandidate = (e) => e.candidate && send({ type: 'signal', data: { candidate: e.candidate } });
+    pc.ontrack = (e) => { remoteAudio.srcObject = e.streams[0]; remoteAudio.play().catch(() => {}); watchLevel(e.streams[0]); };
+    pc.onconnectionstatechange = () => {
+      const s = pc.connectionState;
+      if (s === 'connected') startTimer();
+      else if (s === 'disconnected') $('#status').textContent = 'Reconnecting…';
+      else if (s === 'failed') { toast('Connection failed. Finding someone else…'); next(); }
+    };
+    if (role === 'caller') {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      send({ type: 'signal', data: { sdp: pc.localDescription } });
+    }
+  }
+
+  async function onSignal(d) {
+    if (!pc || !d) return;
+    try {
+      if (d.sdp) {
+        await pc.setRemoteDescription(d.sdp);
+        if (d.sdp.type === 'offer') {
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          send({ type: 'signal', data: { sdp: pc.localDescription } });
+        }
+        for (const c of pendingIce) await pc.addIceCandidate(c).catch(() => {});
+        pendingIce = [];
+      } else if (d.candidate) {
+        if (pc.remoteDescription) await pc.addIceCandidate(d.candidate).catch(() => {});
+        else pendingIce.push(d.candidate);
+      }
+    } catch (_) {}
+  }
+
+  function startTimer() {
+    clearInterval(timerId);
+    const t0 = Date.now();
+    const tick = () => {
+      const s = Math.floor((Date.now() - t0) / 1000);
+      $('#status').textContent = 'Connected · ' + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    };
+    tick(); timerId = setInterval(tick, 1000);
+  }
+
+  // The rings around the flag move with the other person's voice.
+  function watchLevel(stream) {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.resume();
+      const src = audioCtx.createMediaStreamSource(stream);
+      const an = audioCtx.createAnalyser(); an.fftSize = 512;
+      src.connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      const orb = $('#callOrb');
+      const loop = () => {
+        an.getByteTimeDomainData(buf);
+        let sum = 0; for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+        const level = Math.min(1, Math.sqrt(sum / buf.length) * 5);
+        orb.style.setProperty('--level', level.toFixed(3));
+        rafId = requestAnimationFrame(loop);
+      };
+      loop();
+    } catch (_) {}
+  }
+
+  function cleanupCall() {
+    clearInterval(timerId); cancelAnimationFrame(rafId);
+    clearTimeout(reportTimer); disarmReport();
+    if (pc) { pc.onconnectionstatechange = null; pc.close(); pc = null; }
+    remoteAudio.srcObject = null; pendingIce = [];
+  }
+
+  /* ---------- Controls ---------- */
+  function applyMute() {
+    if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
+    $('#muteBtn').classList.toggle('muted', muted);
+    $('#muteBtn').setAttribute('aria-pressed', muted);
+    $('#muteLabel').textContent = muted ? 'Unmute' : 'Mute';
+    $('#muteSlash').hidden = !muted;
+  }
+  $('#muteBtn').addEventListener('click', () => { muted = !muted; applyMute(); });
+
+  function next() { cleanupCall(); show('searching'); send({ type: 'find' }); }
+  $('#nextBtn').addEventListener('click', next);
+
+  function disarmReport() {
+    $('#reportBtn').classList.remove('armed'); $('#reportLabel').textContent = 'Report'; $('#reportBtn').dataset.armed = '';
+  }
+  $('#reportBtn').addEventListener('click', () => {
+    const b = $('#reportBtn');
+    if (b.dataset.armed) { disarmReport(); send({ type: 'report' }); return; }
+    b.dataset.armed = '1'; b.classList.add('armed'); $('#reportLabel').textContent = 'Tap to confirm';
+    clearTimeout(reportTimer); reportTimer = setTimeout(disarmReport, 3500);
+  });
+
+  function stopAll() {
+    cleanupCall(); send({ type: 'leave' }); show('home');
+  }
+
+  /* ---------- Pause ---------- */
+  function showPause(seconds) {
+    clearInterval(banId);
+    let left = seconds;
+    $('#banHome').hidden = true;
+    const draw = () => { $('#banCount').textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0'); };
+    draw(); show('paused');
+    banId = setInterval(() => {
+      left -= 1;
+      if (left <= 0) { clearInterval(banId); $('#banCount').textContent = '0:00'; $('#banHome').hidden = false; }
+      else draw();
+    }, 1000);
+  }
+
+  window.addEventListener('beforeunload', () => { closing = true; });
+})();
+</script>
+</body>
+</html>

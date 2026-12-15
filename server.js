@@ -11,6 +11,7 @@ const SUSPEND_MINUTES = parseInt(process.env.SUSPEND_MINUTES || '5', 10);
 const REPORT_WINDOW_HOURS = parseInt(process.env.REPORT_WINDOW_HOURS || '24', 10);
 // Sites allowed to use this server (e.g. your Neocities address). Empty = any site.
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim()).filter(Boolean);
+const OFFER_SECONDS = parseInt(process.env.OFFER_SECONDS || '15', 10); // time to accept or skip a candidate
 const MAX_CONNECTIONS_PER_IP = parseInt(process.env.MAX_CONNECTIONS_PER_IP || '20', 10);
 const SUSPEND_MS = SUSPEND_MINUTES * 60 * 1000;
 const REPORT_WINDOW_MS = REPORT_WINDOW_HOURS * 60 * 60 * 1000;
@@ -125,12 +126,30 @@ const send = (ws, obj) => {
   if (ws.readyState === 1) ws.send(JSON.stringify(obj));
 };
 
+function cleanName(n) {
+  const t = String(n || '')
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 20);
+  return t || 'Guest';
+}
+
+function resetPair(c) {
+  clearTimeout(c.offerTimer);
+  c.offerTimer = null;
+  c.accepted = false;
+  c.inCall = false;
+}
+
 function leaveChat(c, notifyPartner = true) {
   queue = queue.filter((x) => x !== c);
+  resetPair(c);
   const p = c.partner;
   if (p) {
     c.partner = null;
     p.partner = null;
+    resetPair(p);
     if (notifyPartner) send(p.ws, { type: 'partner-left' });
   }
 }
@@ -146,11 +165,37 @@ function secondsLeft(ipKey) {
   return s;
 }
 
+// Step 1: two people are shown to each other. Nobody's microphone is used yet.
 function pair(a, b) {
   a.partner = b;
   b.partner = a;
-  send(a.ws, { type: 'matched', role: 'caller', peer: { country: b.country } });
-  send(b.ws, { type: 'matched', role: 'callee', peer: { country: a.country } });
+  a.accepted = b.accepted = false;
+  a.inCall = b.inCall = false;
+  send(a.ws, { type: 'candidate', peer: { name: b.name, country: b.country }, seconds: OFFER_SECONDS });
+  send(b.ws, { type: 'candidate', peer: { name: a.name, country: a.country }, seconds: OFFER_SECONDS });
+  const t = setTimeout(() => offerExpired(a, b), OFFER_SECONDS * 1000 + 500);
+  a.offerTimer = b.offerTimer = t;
+}
+
+// Nobody (or only one person) accepted in time.
+function offerExpired(a, b) {
+  if (a.partner !== b || a.inCall) return;
+  a.partner = b.partner = null;
+  for (const x of [a, b]) {
+    const accepted = x.accepted;
+    resetPair(x);
+    // The one who accepted searches again; the one who did not answer goes back to the start.
+    send(x.ws, accepted ? { type: 'partner-left', reason: 'timeout' } : { type: 'idle', reason: 'timeout' });
+  }
+}
+
+// Step 2: both accepted, so the call starts.
+function startCall(a, b) {
+  clearTimeout(a.offerTimer);
+  a.offerTimer = b.offerTimer = null;
+  a.inCall = b.inCall = true;
+  send(a.ws, { type: 'matched', role: 'caller', peer: { name: b.name, country: b.country } });
+  send(b.ws, { type: 'matched', role: 'callee', peer: { name: a.name, country: a.country } });
 }
 
 function findPartner(c) {
@@ -167,7 +212,7 @@ function findPartner(c) {
 
 function handleReport(c) {
   const offender = c.partner;
-  if (!offender) return;
+  if (!offender || !c.inCall) return; // reports only count from inside a real call
   const now = Date.now();
   const bucket = reports.get(offender.ipKey) || new Map();
   for (const [k, t] of bucket) if (now - t > REPORT_WINDOW_MS) bucket.delete(k);
@@ -202,7 +247,7 @@ function handleReport(c) {
 wss.on('connection', async (ws, req) => {
   if (ALLOWED_ORIGINS.length && !ALLOWED_ORIGINS.includes(req.headers.origin)) return ws.close(1008, 'origin not allowed');
   const ip = clientIp(req);
-  const c = { ws, ip, ipKey: hashIp(ip), country: null, partner: null, alive: true, msgs: 0 };
+  const c = { ws, ip, ipKey: hashIp(ip), country: null, name: 'Guest', partner: null, accepted: false, inCall: false, offerTimer: null, alive: true, msgs: 0, lastSeen: Date.now() };
   let sameIp = 0;
   for (const o of clients) if (o.ipKey === c.ipKey) sameIp++;
   if (sameIp >= MAX_CONNECTIONS_PER_IP) return ws.close(1008, 'too many connections');
@@ -211,6 +256,7 @@ wss.on('connection', async (ws, req) => {
   ws.on('pong', () => (c.alive = true));
   ws.on('message', (raw) => {
     if (++c.msgs > 400) return ws.terminate(); // flood protection (counter resets every 10 s)
+    c.lastSeen = Date.now();
     let m;
     try {
       m = JSON.parse(raw);
@@ -219,7 +265,22 @@ wss.on('connection', async (ws, req) => {
     }
     switch (m.type) {
       case 'find':
+        if (m.name !== undefined) c.name = cleanName(m.name);
         findPartner(c);
+        break;
+      case 'accept':
+        if (c.partner && !c.inCall && !c.accepted) {
+          c.accepted = true;
+          if (c.partner.accepted) startCall(c.partner, c);
+        }
+        break;
+      case 'decline':
+        if (c.partner && !c.inCall) {
+          leaveChat(c); // tells the other person, who searches again
+          findPartner(c);
+        }
+        break;
+      case 'hb':
         break;
       case 'leave':
         leaveChat(c);
@@ -245,14 +306,15 @@ wss.on('connection', async (ws, req) => {
 // Keep connections healthy and drop dead ones.
 setInterval(() => {
   for (const c of clients) {
-    if (!c.alive) {
+    // No sign of life for 15 s (page closed, phone locked, tab frozen): end their call.
+    if (!c.alive || Date.now() - c.lastSeen > 15000) {
       c.ws.terminate();
       continue;
     }
     c.alive = false;
     c.ws.ping();
   }
-}, 30000);
+}, 10000);
 
 // Online counter.
 setInterval(() => {

@@ -146,6 +146,12 @@
   .controls .muted { background: var(--ink); color: #fff; }
   .controls .muted:hover { background: #121b78; }
   .controls .report.armed, .controls .report.armed:hover { background: var(--coral); color: #fff; }
+  .field { width: 100%; padding: 16px 20px; border-radius: 999px; border: 2px solid #d5daff; background: #f1f3ff; color: var(--ink); font: inherit; font-size: 1.1rem; text-align: center; outline: none; }
+  .field::placeholder { color: #7a82b8; }
+  .field:focus { border-color: var(--cobalt); background: #fff; }
+  .offer-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: 100%; }
+  .offer-actions .btn { width: 100%; }
+  #peerCountry, #offerCountry { margin-top: 2px; }
 </style>
 </head>
 <body>
@@ -163,6 +169,7 @@
     <div class="orb idle"><div class="core"><div class="wave"><b></b><b></b><b></b><b></b><b></b></div></div></div>
     <h1>Talk to someone new.</h1>
     <p class="lead">Voice only. No accounts. Nothing is recorded or saved.</p>
+    <input class="field" id="name" type="text" maxlength="20" placeholder="Your name" autocomplete="nickname" aria-label="Your name">
     <ul class="rules">
       <li>No abuse, harassment or hate</li>
       <li>Never share your number, accounts or address</li>
@@ -180,11 +187,28 @@
     <button class="btn ghost" id="cancelBtn">Cancel</button>
   </section>
 
+  <!-- Someone found: accept or skip -->
+  <section class="screen" id="offer" hidden>
+    <p class="lead">Someone wants to talk</p>
+    <div class="orb idle"><div class="core" id="offerCore"></div></div>
+    <div>
+      <div class="peer" id="offerName">Guest</div>
+      <div class="status" id="offerCountry"></div>
+    </div>
+    <div class="status">Respond in <b id="offerTimer">15s</b></div>
+    <div class="offer-actions">
+      <button class="btn ghost" id="skipBtn">Skip</button>
+      <button class="btn primary" id="acceptBtn">Accept</button>
+    </div>
+    <p class="lead" id="offerWait" hidden>Waiting for them to accept…</p>
+  </section>
+
   <!-- Call -->
   <section class="screen" id="call" hidden>
     <div class="orb" id="callOrb"><div class="core" id="peerCore"></div></div>
     <div>
-      <div class="peer" id="peerName">Someone</div>
+      <div class="peer" id="peerName">Guest</div>
+      <div class="status" id="peerCountry"></div>
       <div class="status" id="status">Connecting…</div>
     </div>
     <div class="controls">
@@ -229,12 +253,16 @@
   // If this page is hosted on Neocities (or anywhere other than your Render server),
   // put your Render address here, e.g. 'https://vocly.onrender.com'. Leave empty if Render serves this page.
   const BACKEND = '';
-  const $ = (s) => document.querySelector(s);
-  const screens = ['home', 'searching', 'call', 'paused', 'error'];
-  const show = (id) => screens.forEach((s) => ($('#' + s).hidden = s !== id));
+  // Leaving the page (other tab, other app, locked phone) for longer than this ends the call.
+  const HIDDEN_GRACE_MS = 5000;
 
-  let ws, pc, localStream, role, muted = false, wantFind = false, closing = false;
-  let timerId, banId, reportTimer, rafId, audioCtx;
+  const $ = (s) => document.querySelector(s);
+  const screens = ['home', 'searching', 'offer', 'call', 'paused', 'error'];
+  let current = 'home';
+  const show = (id) => { current = id; screens.forEach((s) => ($('#' + s).hidden = s !== id)); };
+
+  let ws, pc, localStream, role, muted = false, wantFind = false, closing = false, myName = '';
+  let timerId, banId, reportTimer, rafId, audioCtx, offerId, discTimer, hideTimer, hbId, leftNote = false;
   let pendingIce = [];
   let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
   const remoteAudio = $('#remoteAudio');
@@ -243,47 +271,63 @@
   function toast(text) {
     const t = $('#toast');
     t.textContent = text; t.classList.add('show');
-    clearTimeout(toast.id); toast.id = setTimeout(() => t.classList.remove('show'), 3200);
+    clearTimeout(toast.id); toast.id = setTimeout(() => t.classList.remove('show'), 3500);
   }
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+  const findNow = () => send({ type: 'find', name: myName });
 
   function showError(title, text) {
     cleanupCall(); $('#errTitle').textContent = title; $('#errText').textContent = text; show('error');
   }
 
-  /* ---------- Start ---------- */
-  $('#age').addEventListener('change', (e) => ($('#startBtn').disabled = !e.target.checked));
+  /* ---------- Home ---------- */
+  try { $('#name').value = localStorage.getItem('vocly_name') || ''; } catch {}
+  const validate = () => ($('#startBtn').disabled = !($('#age').checked && $('#name').value.trim().length > 0));
+  $('#age').addEventListener('change', validate);
+  $('#name').addEventListener('input', validate);
+  $('#name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('#startBtn').disabled) start(); });
+  validate();
   $('#startBtn').addEventListener('click', start);
-  $('#errBtn').addEventListener('click', () => { show('home'); });
+  $('#errBtn').addEventListener('click', () => show('home'));
   $('#cancelBtn').addEventListener('click', stopAll);
   $('#endBtn').addEventListener('click', stopAll);
   $('#banHome').addEventListener('click', () => show('home'));
 
+  // The microphone is NOT opened here. It is only requested when you accept a person.
   async function start() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      return showError('Voice isn\'t supported here', 'Open Vocly in an up-to-date browser such as Chrome, Safari, Edge or Firefox.');
-    }
-    if (!localStream) {
-      try {
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      } catch (e) {
-        return showError('Microphone is blocked', 'Allow microphone access for this site in your browser settings, then try again.');
-      }
-    }
+    myName = $('#name').value.trim().replace(/\s+/g, ' ').slice(0, 20);
+    if (!myName) return;
+    try { localStorage.setItem('vocly_name', myName); } catch {}
     try { const r = await fetch(BACKEND + '/ice'); iceServers = (await r.json()).iceServers; } catch {}
-    muted = false; applyMute();
-    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
     show('searching');
     wantFind = true;
     connect();
   }
 
+  async function ensureMic() {
+    if (localStream) return true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showError("Voice isn't supported here", 'Open Vocly in an up-to-date browser such as Chrome, Safari, Edge or Firefox.');
+      return false;
+    }
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      showError('Microphone is blocked', 'Allow microphone access for this site in your browser settings, then try again.');
+      return false;
+    }
+    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+    applyMute();
+    return true;
+  }
+
   function connect() {
-    if (ws && ws.readyState <= 1) { if (ws.readyState === 1 && wantFind) { wantFind = false; send({ type: 'find' }); } return; }
+    if (ws && ws.readyState <= 1) { if (ws.readyState === 1 && wantFind) { wantFind = false; findNow(); } return; }
     closing = false;
     ws = new WebSocket((BACKEND ? BACKEND.replace(/^http/, 'ws').replace(/\/$/, '') : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host) + '/ws');
+    ws.onopen = () => { clearInterval(hbId); hbId = setInterval(() => send({ type: 'hb' }), 3000); };
     ws.onmessage = (e) => handle(JSON.parse(e.data));
-    ws.onclose = () => { if (!closing) showError('Connection lost', 'Check your internet connection and try again.'); };
+    ws.onclose = () => { clearInterval(hbId); if (!closing) showError('Connection lost', 'Check your internet connection and try again.'); };
   }
 
   /* ---------- Messages ---------- */
@@ -291,37 +335,72 @@
     switch (m.type) {
       case 'hello':
         $('#online').textContent = m.online; $('#onlineBox').hidden = false;
-        if (wantFind) { wantFind = false; send({ type: 'find' }); }
+        if (wantFind) { wantFind = false; findNow(); }
         break;
       case 'online': $('#online').textContent = m.n; break;
       case 'searching': cleanupCall(); show('searching'); break;
+      case 'candidate': showOffer(m); break;
       case 'matched': beginCall(m); break;
       case 'signal': onSignal(m.data); break;
-      case 'partner-left': cleanupCall(); toast('They left. Finding someone new…'); show('searching'); send({ type: 'find' }); break;
-      case 'reported': cleanupCall(); toast('Thanks for reporting. Finding someone new…'); show('searching'); send({ type: 'find' }); break;
+      case 'partner-left': {
+        const wasOffer = current === 'offer';
+        cleanupCall();
+        toast(m.reason === 'timeout' ? 'No answer. Finding someone new…' : wasOffer ? 'They skipped. Finding someone new…' : 'They left. Finding someone new…');
+        show('searching'); findNow();
+        break;
+      }
+      case 'idle': cleanupCall(); show('home'); toast("You didn't answer in time."); break;
+      case 'reported': cleanupCall(); toast('Thanks for reporting. Finding someone new…'); show('searching'); findNow(); break;
       case 'suspended': cleanupCall(); showPause(m.seconds); break;
     }
   }
+
+  /* ---------- Shared: show the other person ---------- */
+  function fillPeer(peer, coreSel, nameSel, countrySel) {
+    const code = peer && peer.country;
+    const core = $(coreSel); core.innerHTML = '';
+    let cname = 'Somewhere on Earth';
+    if (code) {
+      cname = (regionNames && regionNames.of(code)) || code;
+      const img = new Image();
+      img.className = 'flag'; img.alt = 'Flag of ' + cname;
+      img.src = 'https://flagcdn.com/w160/' + code.toLowerCase() + '.png';
+      img.onerror = () => { core.innerHTML = '<span class="globe">🌍</span>'; };
+      core.appendChild(img);
+    } else {
+      core.innerHTML = '<span class="globe">🌍</span>';
+    }
+    $(nameSel).textContent = (peer && peer.name) || 'Guest';
+    $(countrySel).textContent = cname;
+  }
+
+  /* ---------- Accept or skip ---------- */
+  function showOffer(m) {
+    cleanupCall();
+    fillPeer(m.peer, '#offerCore', '#offerName', '#offerCountry');
+    $('#acceptBtn').disabled = false; $('#offerWait').hidden = true;
+    let left = m.seconds;
+    const draw = () => ($('#offerTimer').textContent = left + 's');
+    draw();
+    offerId = setInterval(() => { left = Math.max(0, left - 1); draw(); }, 1000);
+    show('offer');
+  }
+  $('#acceptBtn').addEventListener('click', async () => {
+    $('#acceptBtn').disabled = true;
+    if (!(await ensureMic())) { send({ type: 'leave' }); return; }
+    send({ type: 'accept' });
+    $('#offerWait').textContent = 'Waiting for ' + $('#offerName').textContent + ' to accept…';
+    $('#offerWait').hidden = false;
+  });
+  $('#skipBtn').addEventListener('click', () => {
+    clearInterval(offerId); show('searching'); send({ type: 'decline' });
+  });
 
   /* ---------- Call ---------- */
   function beginCall(m) {
     cleanupCall();
     role = m.role;
-    const code = m.peer && m.peer.country;
-    const core = $('#peerCore');
-    if (code) {
-      const name = (regionNames && regionNames.of(code)) || code;
-      core.innerHTML = '';
-      const img = new Image();
-      img.className = 'flag'; img.alt = 'Flag of ' + name;
-      img.src = 'https://flagcdn.com/w160/' + code.toLowerCase() + '.png';
-      img.onerror = () => { core.innerHTML = '<span class="globe">🌍</span>'; };
-      core.appendChild(img);
-      $('#peerName').textContent = name;
-    } else {
-      core.innerHTML = '<span class="globe">🌍</span>';
-      $('#peerName').textContent = 'Somewhere on Earth';
-    }
+    fillPeer(m.peer, '#peerCore', '#peerName', '#peerCountry');
     $('#status').textContent = 'Connecting…';
     $('#callOrb').style.setProperty('--level', 0);
     show('call');
@@ -336,9 +415,12 @@
     pc.ontrack = (e) => { remoteAudio.srcObject = e.streams[0]; remoteAudio.play().catch(() => {}); watchLevel(e.streams[0]); };
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState;
-      if (s === 'connected') startTimer();
-      else if (s === 'disconnected') $('#status').textContent = 'Reconnecting…';
-      else if (s === 'failed') { toast('Connection failed. Finding someone else…'); next(); }
+      if (s === 'connected') { clearTimeout(discTimer); startTimer(); }
+      else if (s === 'disconnected') {
+        $('#status').textContent = 'Reconnecting…';
+        clearTimeout(discTimer);
+        discTimer = setTimeout(() => { toast('Connection lost. Finding someone new…'); next(); }, 6000);
+      } else if (s === 'failed') { toast('Connection failed. Finding someone else…'); next(); }
     };
     if (role === 'caller') {
       const offer = await pc.createOffer();
@@ -389,8 +471,7 @@
       const loop = () => {
         an.getByteTimeDomainData(buf);
         let sum = 0; for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
-        const level = Math.min(1, Math.sqrt(sum / buf.length) * 5);
-        orb.style.setProperty('--level', level.toFixed(3));
+        orb.style.setProperty('--level', Math.min(1, Math.sqrt(sum / buf.length) * 5).toFixed(3));
         rafId = requestAnimationFrame(loop);
       };
       loop();
@@ -398,7 +479,7 @@
   }
 
   function cleanupCall() {
-    clearInterval(timerId); cancelAnimationFrame(rafId);
+    clearInterval(timerId); clearInterval(offerId); clearTimeout(discTimer); cancelAnimationFrame(rafId);
     clearTimeout(reportTimer); disarmReport();
     if (pc) { pc.onconnectionstatechange = null; pc.close(); pc = null; }
     remoteAudio.srcObject = null; pendingIce = [];
@@ -414,7 +495,7 @@
   }
   $('#muteBtn').addEventListener('click', () => { muted = !muted; applyMute(); });
 
-  function next() { cleanupCall(); show('searching'); send({ type: 'find' }); }
+  function next() { cleanupCall(); show('searching'); findNow(); }
   $('#nextBtn').addEventListener('click', next);
 
   function disarmReport() {
@@ -427,9 +508,7 @@
     clearTimeout(reportTimer); reportTimer = setTimeout(disarmReport, 3500);
   });
 
-  function stopAll() {
-    cleanupCall(); send({ type: 'leave' }); show('home');
-  }
+  function stopAll() { cleanupCall(); send({ type: 'leave' }); show('home'); }
 
   /* ---------- Pause ---------- */
   function showPause(seconds) {
@@ -445,7 +524,20 @@
     }, 1000);
   }
 
-  window.addEventListener('beforeunload', () => { closing = true; });
+  /* ---------- Leaving the page ends the call ---------- */
+  const inSession = () => current === 'searching' || current === 'offer' || current === 'call';
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(hideTimer);
+    if (document.hidden) {
+      if (inSession()) hideTimer = setTimeout(() => { leftNote = true; stopAll(); }, HIDDEN_GRACE_MS);
+    } else if (leftNote) {
+      leftNote = false; toast('Your call ended because you left the page.');
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    closing = true;
+    try { send({ type: 'leave' }); if (ws) ws.close(); } catch (_) {}
+  });
 })();
 </script>
 </body>

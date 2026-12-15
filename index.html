@@ -152,6 +152,15 @@
   .offer-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: 100%; }
   .offer-actions .btn { width: 100%; }
   #peerCountry, #offerCountry { margin-top: 2px; }
+  .seg-group { width: 100%; text-align: left; }
+  .seg-label { font-size: .9rem; font-weight: 600; color: #4a5390; margin: 0 0 8px 6px; }
+  .seg { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .seg.three { grid-template-columns: repeat(3, 1fr); }
+  .seg label { position: relative; display: block; }
+  .seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .seg span { display: block; text-align: center; padding: 13px 8px; border-radius: 999px; background: #eef0ff; color: var(--ink); font-weight: 600; border: 2px solid transparent; }
+  .seg input:checked + span { background: var(--cobalt); color: #fff; }
+  .seg input:focus-visible + span { outline: 3px solid var(--cobalt); outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -170,6 +179,13 @@
     <h1>Talk to someone new.</h1>
     <p class="lead">Voice only. No accounts. Nothing is recorded or saved.</p>
     <input class="field" id="name" type="text" maxlength="20" placeholder="Your name" autocomplete="nickname" aria-label="Your name">
+    <div class="seg-group">
+      <div class="seg-label">I am</div>
+      <div class="seg" role="radiogroup" aria-label="I am">
+        <label><input type="radio" name="gender" value="m"><span>Male</span></label>
+        <label><input type="radio" name="gender" value="f"><span>Female</span></label>
+      </div>
+    </div>
     <ul class="rules">
       <li>No abuse, harassment or hate</li>
       <li>Never share your number, accounts or address</li>
@@ -184,6 +200,7 @@
     <div class="orb idle"><div class="core"><div class="wave"><b></b><b></b><b></b><b></b><b></b></div></div></div>
     <h2>Finding someone…</h2>
     <p class="lead">Keep this tab open. You'll be connected as soon as someone joins.</p>
+    <p class="status" id="searchHint" hidden>You picked a specific preference, so it can take a little longer.</p>
     <button class="btn ghost" id="cancelBtn">Cancel</button>
   </section>
 
@@ -261,7 +278,7 @@
   let current = 'home';
   const show = (id) => { current = id; screens.forEach((s) => ($('#' + s).hidden = s !== id)); };
 
-  let ws, pc, localStream, role, muted = false, wantFind = false, closing = false, myName = '';
+  let ws, pc, localStream, role, muted = false, wantFind = false, closing = false, myName = '', myGender = '', myWant = 'any';
   let timerId, banId, reportTimer, rafId, audioCtx, offerId, discTimer, hideTimer, hbId, leftNote = false;
   let pendingIce = [];
   let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -274,15 +291,24 @@
     clearTimeout(toast.id); toast.id = setTimeout(() => t.classList.remove('show'), 3500);
   }
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
-  const findNow = () => send({ type: 'find', name: myName });
+  const findNow = () => send({ type: 'find', name: myName, gender: myGender, want: myWant });
+  // Show the number of people online only once there are 20 or more, as "20+".
+  const setOnline = (n) => { $('#onlineBox').hidden = !(n >= 20); $('#online').textContent = n + '+'; };
 
   function showError(title, text) {
     cleanupCall(); $('#errTitle').textContent = title; $('#errText').textContent = text; show('error');
   }
 
   /* ---------- Home ---------- */
-  try { $('#name').value = localStorage.getItem('vocly_name') || ''; } catch {}
-  const validate = () => ($('#startBtn').disabled = !($('#age').checked && $('#name').value.trim().length > 0));
+  const pick = (n) => { const el = document.querySelector('input[name="' + n + '"]:checked'); return el ? el.value : ''; };
+  const setPick = (n, v) => { if (!v) return; const el = document.querySelector('input[name="' + n + '"][value="' + v + '"]'); if (el) el.checked = true; };
+  try {
+    $('#name').value = localStorage.getItem('vocly_name') || '';
+    setPick('gender', localStorage.getItem('vocly_gender'));
+    setPick('want', localStorage.getItem('vocly_want'));
+  } catch {}
+  const validate = () => ($('#startBtn').disabled = !($('#age').checked && $('#name').value.trim().length > 0 && pick('gender')));
+  document.querySelectorAll('input[type="radio"]').forEach((r) => r.addEventListener('change', validate));
   $('#age').addEventListener('change', validate);
   $('#name').addEventListener('input', validate);
   $('#name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('#startBtn').disabled) start(); });
@@ -296,8 +322,10 @@
   // The microphone is NOT opened here. It is only requested when you accept a person.
   async function start() {
     myName = $('#name').value.trim().replace(/\s+/g, ' ').slice(0, 20);
-    if (!myName) return;
-    try { localStorage.setItem('vocly_name', myName); } catch {}
+    myGender = pick('gender'); myWant = pick('want') || 'any';
+    if (!myName || !myGender) return;
+    try { localStorage.setItem('vocly_name', myName); localStorage.setItem('vocly_gender', myGender); localStorage.setItem('vocly_want', myWant); } catch {}
+    $('#searchHint').hidden = myWant === 'any';
     try { const r = await fetch(BACKEND + '/ice'); iceServers = (await r.json()).iceServers; } catch {}
     show('searching');
     wantFind = true;
@@ -334,10 +362,10 @@
   function handle(m) {
     switch (m.type) {
       case 'hello':
-        $('#online').textContent = m.online; $('#onlineBox').hidden = false;
+        setOnline(m.online);
         if (wantFind) { wantFind = false; findNow(); }
         break;
-      case 'online': $('#online').textContent = m.n; break;
+      case 'online': setOnline(m.n); break;
       case 'searching': cleanupCall(); show('searching'); break;
       case 'candidate': showOffer(m); break;
       case 'matched': beginCall(m); break;
